@@ -5057,8 +5057,12 @@ if(FINCEPT_BUILD_INSTALLER)
                 "$<TARGET_FILE_DIR:FinceptTerminal>/resources/qtwebengine_resources_200p.pak"
                 "$<TARGET_FILE_DIR:FinceptTerminal>/resources/qtwebengine_devtools_resources.pak"
                 DESTINATION "resources" COMPONENT core OPTIONAL)
-        # WebEngine locale paks (not covered by windeployqt --no-translations).
+        # WebEngine locale paks + Qt built-in German translations (qtbase_de.qm / qt_de.qm).
         install(DIRECTORY "$<TARGET_FILE_DIR:FinceptTerminal>/translations/qtwebengine_locales"
+                DESTINATION "translations" COMPONENT core OPTIONAL)
+        install(FILES
+                "$<TARGET_FILE_DIR:FinceptTerminal>/translations/qtbase_de.qm"
+                "$<TARGET_FILE_DIR:FinceptTerminal>/translations/qt_de.qm"
                 DESTINATION "translations" COMPONENT core OPTIONAL)
         # Python analytics scripts (4000+ files) — required at runtime by
         # PythonRunner / ExchangeService. Without this the Crypto tab and all
@@ -5096,7 +5100,7 @@ if(FINCEPT_BUILD_INSTALLER)
     set(CPACK_PACKAGE_VENDOR "Fincept Corporation")
     set(CPACK_PACKAGE_VERSION "${CMAKE_PROJECT_VERSION}")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
-        "Professional financial intelligence terminal with AI analytics")
+        "Professionelles Finanzanalyse-Terminal mit KI-Auswertung")
     set(CPACK_PACKAGE_HOMEPAGE_URL
         "https://github.com/Fincept-Corporation/FinceptTerminal")
     # Installer licence page = the repository-root LICENSE (verbatim
@@ -5223,7 +5227,7 @@ if(FINCEPT_BUILD_INSTALLER)
     # ── Define install components ────────────────────────────────────────────
     cpack_add_component(core
         DISPLAY_NAME "Fincept Terminal"
-        DESCRIPTION  "Core application executable and Qt runtime libraries"
+        DESCRIPTION  "Hauptanwendung und Qt-Laufzeitbibliotheken"
         REQUIRED)
 
     # Scripts are a separate component on Windows only. On macOS they ship
@@ -5235,8 +5239,8 @@ if(FINCEPT_BUILD_INSTALLER)
     # fine and then showed empty data screens with nothing to explain why.
     if(WIN32)
         cpack_add_component(scripts
-            DISPLAY_NAME "Python Analytics Scripts"
-            DESCRIPTION  "1300+ Python analytics scripts (equity, derivatives, portfolio, quant)"
+            DISPLAY_NAME "Python-Analyseskripte"
+            DESCRIPTION  "Ueber 1300 Python-Analyseskripte (Aktien, Derivate, Portfolio, Quant)"
             DEPENDS core
             REQUIRED)
     endif()

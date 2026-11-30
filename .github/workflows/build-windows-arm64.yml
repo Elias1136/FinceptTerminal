@@ -5,6 +5,7 @@ on:
   push:
     tags:
       - 'v*-arm64'
+      - 'arm64-*'
 
 env:
   BUILD_TYPE: Release
@@ -177,11 +178,15 @@ jobs:
               cp "$icu_dll" "${BUILD_DIR}/" || true
           done
 
-          # Resources + Python analytics scripts + qt.conf
-          mkdir -p "${BUILD_DIR}/resources"
+          # Resources + Python analytics scripts + Qt German translations + qt.conf
+          mkdir -p "${BUILD_DIR}/resources" "${BUILD_DIR}/translations"
           cp -r resources/. "${BUILD_DIR}/resources/"
+          for qm in qtbase_de.qm qt_de.qm; do
+            [ -f "${QT_ROOT_DIR}/translations/${qm}" ] && \
+              cp "${QT_ROOT_DIR}/translations/${qm}" "${BUILD_DIR}/translations/" || true
+          done
           bash "${GITHUB_WORKSPACE}/.github/scripts/sync_scripts.sh" scripts "${BUILD_DIR}/scripts"
-          printf '[Paths]\nPrefix = .\nPlugins = .\nLibraries = .\n' > "${BUILD_DIR}/qt.conf"
+          printf '[Paths]\nPrefix = .\nPlugins = .\nLibraries = .\nTranslations = translations\n' > "${BUILD_DIR}/qt.conf"
 
           MISSING=0
           for essential in \

@@ -4,6 +4,7 @@
 #include "storage/repositories/SettingsRepository.h"
 
 #include <QCoreApplication>
+#include <QLibraryInfo>
 #include <QLocale>
 #include <QTranslator>
 
@@ -11,7 +12,7 @@ namespace fincept::i18n {
 
 namespace {
 constexpr const char* kSettingsKey = "general.language";
-constexpr const char* kDefaultCode = "en";
+constexpr const char* kDefaultCode = "de_DE";
 
 /// Set only for the duration of the startup set_language() call that follows a
 /// *failed* read of the persisted preference. The detected/default language is
@@ -79,15 +80,12 @@ void LanguageManager::initialize() {
     QString code = read_failed ? QString() : r.value();
 
     if (code.isEmpty()) {
-        // No saved preference — try the OS locale. The Settings save in
-        // set_language() will record whatever we picked, so subsequent runs
-        // skip this detection and honour the explicit value.
-        code = detect_system_language();
-        if (!code.isEmpty() && !read_failed)
-            LOG_INFO("i18n", QStringLiteral("First launch — detected system language: %1").arg(code));
-    }
-    if (code.isEmpty())
+        // Default to German on first launch. Users can still switch languages
+        // in Settings at any time.
         code = QString::fromLatin1(kDefaultCode);
+        if (!read_failed)
+            LOG_INFO("i18n", QStringLiteral("First launch — using default language: %1").arg(code));
+    }
 
     g_suppress_language_persist = read_failed;
     set_language(code);
@@ -148,6 +146,11 @@ void LanguageManager::set_language(const QString& code) {
         delete translator_;
         translator_ = nullptr;
     }
+    if (qt_translator_) {
+        QCoreApplication::removeTranslator(qt_translator_);
+        delete qt_translator_;
+        qt_translator_ = nullptr;
+    }
 
     // English is the source language — no .qm shipped. Removing the previous
     // translator is enough to fall back to the in-source strings.
@@ -162,6 +165,25 @@ void LanguageManager::set_language(const QString& code) {
             LOG_WARN("i18n", QStringLiteral("Failed to load translator %1 from %2 — falling back to English")
                                  .arg(code, resource_path));
             delete t;
+        }
+
+        // Also load Qt's built-in translations (e.g. qtbase_de.qm) so standard
+        // buttons and dialogs ("Abbrechen", "Öffnen", "Speichern", etc.) match.
+        auto* qt_t = new QTranslator(qApp);
+        const QString lang_short = code.section(QLatin1Char('_'), 0, 0);
+        const QString app_tr_dir = QCoreApplication::applicationDirPath() + QStringLiteral("/translations");
+        const QString qt_tr_dir = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+        const bool loaded_qt =
+            qt_t->load(QStringLiteral("qtbase_") + code, app_tr_dir) ||
+            qt_t->load(QStringLiteral("qtbase_") + lang_short, app_tr_dir) ||
+            qt_t->load(QStringLiteral("qt_") + lang_short, app_tr_dir) ||
+            qt_t->load(QStringLiteral("qtbase_") + code, qt_tr_dir) ||
+            qt_t->load(QStringLiteral("qtbase_") + lang_short, qt_tr_dir);
+        if (loaded_qt) {
+            QCoreApplication::installTranslator(qt_t);
+            qt_translator_ = qt_t;
+        } else {
+            delete qt_t;
         }
     }
 
