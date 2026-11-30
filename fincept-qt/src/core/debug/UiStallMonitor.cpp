@@ -25,7 +25,7 @@
 #include <execinfo.h>
 #include <pthread.h>
 #include <signal.h>
-#elif defined(Q_OS_WIN) && defined(_M_X64)
+#elif defined(Q_OS_WIN) && (defined(_M_X64) || defined(_M_ARM64))
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -83,6 +83,25 @@ int capture_suspended_stack(DWORD64* frames, int max_frames) {
     ZeroMemory(&ctx, sizeof ctx);
     ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
     if (GetThreadContext(g_gui_thread_handle, &ctx)) {
+#if defined(_M_ARM64)
+        while (n < max_frames && ctx.Pc != 0) {
+            frames[n++] = ctx.Pc;
+            DWORD64 image_base = 0;
+            PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Pc, &image_base, nullptr);
+            if (!fn) {
+                // Leaf function: on ARM64 the return address is in Lr.
+                if (ctx.Lr == 0 || ctx.Lr == ctx.Pc)
+                    break;
+                ctx.Pc = ctx.Lr;
+                ctx.Lr = 0;
+            } else {
+                PVOID handler_data = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, ctx.Pc, fn, &ctx, &handler_data, &establisher,
+                                 nullptr);
+            }
+        }
+#else
         while (n < max_frames && ctx.Rip != 0) {
             frames[n++] = ctx.Rip;
             DWORD64 image_base = 0;
@@ -100,6 +119,7 @@ int capture_suspended_stack(DWORD64* frames, int max_frames) {
                                  nullptr);
             }
         }
+#endif
     }
     ResumeThread(g_gui_thread_handle);
     return n;

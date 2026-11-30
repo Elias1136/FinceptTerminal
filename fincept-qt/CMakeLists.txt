@@ -16,10 +16,19 @@ if(WIN32 AND CMAKE_HOST_WIN32)
     #   1. WindowsSdkVerBinPath env var (set by VS Developer PowerShell)
     #   2. WindowsSdkDir + WindowsSDKVersion env vars
     #   3. Glob over installed SDK versions — survives SDK upgrades without code edits
+    if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+        set(_fincept_sdk_arch "arm64")
+    else()
+        set(_fincept_sdk_arch "x64")
+    endif()
     set(_fincept_sdk_hints
+        "$ENV{WindowsSdkVerBinPath}${_fincept_sdk_arch}"
+        "$ENV{WindowsSdkDir}bin/$ENV{WindowsSDKVersion}${_fincept_sdk_arch}"
         "$ENV{WindowsSdkVerBinPath}x64"
         "$ENV{WindowsSdkDir}bin/$ENV{WindowsSDKVersion}x64")
     file(GLOB _fincept_sdk_dirs
+        "C:/Program Files (x86)/Windows Kits/10/bin/10.*/${_fincept_sdk_arch}"
+        "C:/Program Files/Windows Kits/10/bin/10.*/${_fincept_sdk_arch}"
         "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64"
         "C:/Program Files/Windows Kits/10/bin/10.*/x64")
     list(SORT _fincept_sdk_dirs ORDER DESCENDING)  # newest first
@@ -29,6 +38,7 @@ if(WIN32 AND CMAKE_HOST_WIN32)
         set(CMAKE_RC_COMPILER "${_fincept_rc_exe}" CACHE FILEPATH "Windows resource compiler" FORCE)
         set(CMAKE_RC_COMPILER_INIT "${_fincept_rc_exe}")
     endif()
+    unset(_fincept_sdk_arch)
     unset(_fincept_sdk_hints)
     unset(_fincept_sdk_dirs)
 endif()
@@ -444,10 +454,18 @@ if(NOT CMAKE_PREFIX_PATH)
     else()
         # Probe common Qt Online Installer default locations.
         if(WIN32)
-            file(GLOB _fincept_qt_candidates
-                "C:/Qt/6.8.*/msvc*_64"
-                "C:/Qt/6.8.*/mingw*_64"
-                "$ENV{USERPROFILE}/Qt/6.8.*/msvc*_64")
+            if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+                file(GLOB _fincept_qt_candidates
+                    "C:/Qt/6.8.*/msvc*_arm64"
+                    "$ENV{USERPROFILE}/Qt/6.8.*/msvc*_arm64"
+                    "C:/Qt/6.8.*/msvc*_64"
+                    "$ENV{USERPROFILE}/Qt/6.8.*/msvc*_64")
+            else()
+                file(GLOB _fincept_qt_candidates
+                    "C:/Qt/6.8.*/msvc*_64"
+                    "C:/Qt/6.8.*/mingw*_64"
+                    "$ENV{USERPROFILE}/Qt/6.8.*/msvc*_64")
+            endif()
         elseif(APPLE)
             file(GLOB _fincept_qt_candidates
                 "$ENV{HOME}/Qt/6.8.*/macos"
@@ -4239,14 +4257,20 @@ target_precompile_headers(FinceptTerminal PRIVATE
 #   - environment variable OPENSSL_ROOT_DIR    (CI: set by setup-openssl action)
 #   - vcpkg on dev machine (auto-detected below if not already set)
 if(WIN32 AND NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
-    # Dev machine vcpkg fallback
-    if(DEFINED ENV{VCPKG_INSTALLED_DIR} AND EXISTS "$ENV{VCPKG_INSTALLED_DIR}/x64-windows/lib/libcrypto.lib")
-        set(OPENSSL_ROOT_DIR "$ENV{VCPKG_INSTALLED_DIR}/x64-windows" CACHE PATH "" FORCE)
-    elseif(DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/installed/x64-windows/lib/libcrypto.lib")
-        set(OPENSSL_ROOT_DIR "$ENV{VCPKG_ROOT}/installed/x64-windows" CACHE PATH "" FORCE)
-    elseif(EXISTS "C:/windowsdisk/fincept-cpp/vcpkg_installed/x64-windows/lib/libcrypto.lib")
-        set(OPENSSL_ROOT_DIR "C:/windowsdisk/fincept-cpp/vcpkg_installed/x64-windows" CACHE PATH "" FORCE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+        set(_fincept_vcpkg_triplet "arm64-windows")
+    else()
+        set(_fincept_vcpkg_triplet "x64-windows")
     endif()
+    # Dev machine vcpkg fallback
+    if(DEFINED ENV{VCPKG_INSTALLED_DIR} AND EXISTS "$ENV{VCPKG_INSTALLED_DIR}/${_fincept_vcpkg_triplet}/lib/libcrypto.lib")
+        set(OPENSSL_ROOT_DIR "$ENV{VCPKG_INSTALLED_DIR}/${_fincept_vcpkg_triplet}" CACHE PATH "" FORCE)
+    elseif(DEFINED ENV{VCPKG_ROOT} AND EXISTS "$ENV{VCPKG_ROOT}/installed/${_fincept_vcpkg_triplet}/lib/libcrypto.lib")
+        set(OPENSSL_ROOT_DIR "$ENV{VCPKG_ROOT}/installed/${_fincept_vcpkg_triplet}" CACHE PATH "" FORCE)
+    elseif(EXISTS "C:/windowsdisk/fincept-cpp/vcpkg_installed/${_fincept_vcpkg_triplet}/lib/libcrypto.lib")
+        set(OPENSSL_ROOT_DIR "C:/windowsdisk/fincept-cpp/vcpkg_installed/${_fincept_vcpkg_triplet}" CACHE PATH "" FORCE)
+    endif()
+    unset(_fincept_vcpkg_triplet)
 endif()
 
 if(OPENSSL_ROOT_DIR)
@@ -4363,8 +4387,15 @@ if(WIN32)
     # IMPORTED_LOCATION may point to the .lib on Windows — find the matching .dll
     if(OPENSSL_CRYPTO_DLL MATCHES "\\.lib$" OR NOT OPENSSL_CRYPTO_DLL)
         # Search common locations for the DLL
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+            set(_fincept_crypto_dll_names libcrypto-3-arm64.dll libcrypto-3.dll libcrypto.dll)
+            set(_fincept_ssl_dll_names    libssl-3-arm64.dll    libssl-3.dll    libssl.dll)
+        else()
+            set(_fincept_crypto_dll_names libcrypto-3-x64.dll   libcrypto-3.dll libcrypto.dll)
+            set(_fincept_ssl_dll_names    libssl-3-x64.dll      libssl-3.dll    libssl.dll)
+        endif()
         find_file(OPENSSL_CRYPTO_DLL_FILE
-            NAMES libcrypto-3-x64.dll libcrypto-3.dll libcrypto.dll
+            NAMES ${_fincept_crypto_dll_names}
             HINTS
                 "${OPENSSL_ROOT_DIR}/bin"
                 "$ENV{QT_ROOT_DIR}/bin"
@@ -4372,13 +4403,15 @@ if(WIN32)
                 "C:/Program Files/OpenSSL-Win64/bin"
         )
         find_file(OPENSSL_SSL_DLL_FILE
-            NAMES libssl-3-x64.dll libssl-3.dll libssl.dll
+            NAMES ${_fincept_ssl_dll_names}
             HINTS
                 "${OPENSSL_ROOT_DIR}/bin"
                 "$ENV{QT_ROOT_DIR}/bin"
                 "C:/Program Files/OpenSSL/bin"
                 "C:/Program Files/OpenSSL-Win64/bin"
         )
+        unset(_fincept_crypto_dll_names)
+        unset(_fincept_ssl_dll_names)
     else()
         set(OPENSSL_CRYPTO_DLL_FILE "${OPENSSL_CRYPTO_DLL}")
         set(OPENSSL_SSL_DLL_FILE    "${OPENSSL_SSL_DLL}")
@@ -5289,6 +5322,7 @@ if(WIN32)
     if(FINCEPT_WIN_SIGN_CERT)
         find_program(_FINCEPT_SIGNTOOL signtool
             HINTS ${_fincept_sdk_dirs}
+                  "$ENV{WindowsSdkVerBinPath}arm64"
                   "$ENV{WindowsSdkVerBinPath}x64")
         if(_FINCEPT_SIGNTOOL)
             add_custom_target(sign-windows

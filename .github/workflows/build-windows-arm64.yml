@@ -1,0 +1,282 @@
+name: Build Windows ARM64 Installer (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*-arm64'
+
+env:
+  BUILD_TYPE: Release
+  QT_VERSION: "6.8.3"
+  QT_ARCH: "win64_msvc2022_arm64"
+  # Qt does not ship prebuilt qtwebengine for Windows ARM64; FinceptTerminal
+  # treats QtWebEngine as optional (HAS_WEBENGINE) and falls back cleanly.
+  QT_MODULES: "qtcharts qtwebsockets qtmultimedia qtwebchannel qtpositioning qtserialport"
+  QT_IFW_VERSION: "4.7"
+  QT_IFW_TOOL: "tools_ifw"
+  APP_NAME: FinceptTerminal
+
+jobs:
+  build-windows-arm64:
+    name: Windows ARM64 Installer (QtIFW .exe)
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      # ── OpenSSL (ARM64) via vcpkg ─────────────────────────────────────────
+      # On Windows, FinceptTerminal uses Qt's bundled zlib (Qt6ZlibPrivate),
+      # so only OpenSSL (arm64-windows) is needed from vcpkg.
+      - name: Install OpenSSL (arm64-windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VCPKG_ROOT="${VCPKG_INSTALLATION_ROOT:-C:/vcpkg}"
+          VCPKG_ROOT="${VCPKG_ROOT//\\//}"
+          if [ ! -f "$VCPKG_ROOT/vcpkg.exe" ]; then
+            echo "vcpkg not preinstalled at $VCPKG_ROOT — bootstrapping..."
+            VCPKG_ROOT="${RUNNER_TEMP//\\//}/vcpkg"
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+            cmd.exe //c "$(cygpath -w "$VCPKG_ROOT/bootstrap-vcpkg.bat") -disableMetrics"
+          fi
+          "$VCPKG_ROOT/vcpkg.exe" install openssl:arm64-windows --no-print-usage
+          OPENSSL_DIR="$VCPKG_ROOT/installed/arm64-windows"
+          echo "OPENSSL_ROOT_DIR=$OPENSSL_DIR" >> "$GITHUB_ENV"
+          ls -la "$OPENSSL_DIR/lib/libcrypto.lib" "$OPENSSL_DIR/bin/"
+
+      # ── Qt 6.8.3 ARM64 + Qt Installer Framework ───────────────────────────
+      - name: Install Qt ${{ env.QT_VERSION }} (ARM64) and QtIFW
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip aqtinstall
+
+          QT_BASE="${RUNNER_TEMP//\\//}/Qt"
+          aqt install-qt windows_arm64 desktop "${{ env.QT_VERSION }}" "${{ env.QT_ARCH }}" \
+            -m ${{ env.QT_MODULES }} \
+            --outputdir "$QT_BASE"
+
+          QT_ROOT="${QT_BASE}/${{ env.QT_VERSION }}/msvc2022_arm64"
+          if [ ! -d "$QT_ROOT" ]; then
+            QT_ROOT="$(find "${QT_BASE}/${{ env.QT_VERSION }}" -maxdepth 1 -mindepth 1 -type d | head -1)"
+          fi
+          echo "QT_ROOT_DIR=${QT_ROOT}" >> "$GITHUB_ENV"
+          echo "Detected QT_ROOT_DIR=${QT_ROOT}"
+
+          # Qt Installer Framework (runs under Prism on Windows 11 ARM64)
+          IFW_BASE="${RUNNER_TEMP//\\//}/qtifw"
+          aqt install-tool windows desktop "${{ env.QT_IFW_TOOL }}" --outputdir "$IFW_BASE"
+          IFW_DIR="$(find "${IFW_BASE}/Tools/QtInstallerFramework" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          echo "QT_IFW_DIR=${IFW_DIR}" >> "$GITHUB_ENV"
+          echo "${IFW_DIR}/bin" >> "$GITHUB_PATH"
+          echo "Detected QT_IFW_DIR=${IFW_DIR}"
+
+      # ── Strip dangling Qt SQL driver plugin CMake configs (aqt workaround) ──
+      - name: Remove dangling Qt SQL driver plugin CMake configs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SQL_CMAKE="${QT_ROOT_DIR}/lib/cmake/Qt6Sql"
+          if [ -d "${SQL_CMAKE}" ]; then
+            for drv in QMYSQLDriverPlugin QPSQLDriverPlugin QODBCDriverPlugin QMimerSQLDriverPlugin; do
+              rm -fv "${SQL_CMAKE}/Qt6${drv}"*.cmake || true
+            done
+          fi
+
+      # ── Configure + Build (native ARM64) ──────────────────────────────────
+      - name: Configure CMake (ARM64)
+        shell: bash
+        working-directory: fincept-qt
+        run: |
+          set -euo pipefail
+          cmake -B build \
+            -A ARM64 \
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
+            -DCMAKE_PREFIX_PATH="${QT_ROOT_DIR}" \
+            -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT_DIR}" \
+            -DDEPLOY_QT=ON \
+            -DFINCEPT_BUILD_INSTALLER=ON \
+            -DFINCEPT_REQUIRE_BUNDLED_YTDLP=ON
+
+      - name: Build (ARM64)
+        shell: bash
+        working-directory: fincept-qt
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
+
+      # ── Deploy Qt ARM64 DLLs + OpenSSL + Runtime + Resources ──────────────
+      - name: Deploy Qt ARM64 DLLs (windeployqt)
+        shell: bash
+        working-directory: fincept-qt
+        run: |
+          set -euo pipefail
+          BUILD_DIR="build/Release"
+          QT_BIN="${QT_ROOT_DIR}/bin"
+          QT_PLUGINS="${QT_ROOT_DIR}/plugins"
+
+          [ -f "${BUILD_DIR}/${{ env.APP_NAME }}.exe" ] || { echo "::error::Binary not found"; exit 1; }
+
+          WDQT="${QT_BIN}/windeployqt.exe"
+          [ -f "$WDQT" ] && "$WDQT" --release --no-translations --compiler-runtime \
+            --include-soft-plugins --force "${BUILD_DIR}/${{ env.APP_NAME }}.exe"
+
+          for qt_dll in \
+            Qt6Core.dll Qt6Gui.dll Qt6Widgets.dll Qt6Charts.dll Qt6PrintSupport.dll \
+            Qt6Network.dll Qt6Sql.dll Qt6Concurrent.dll Qt6WebSockets.dll \
+            Qt6Multimedia.dll Qt6MultimediaWidgets.dll Qt6OpenGL.dll \
+            Qt6OpenGLWidgets.dll Qt6Svg.dll Qt6Xml.dll Qt6TextToSpeech.dll \
+            Qt6WebChannel.dll Qt6Quick.dll Qt6QuickWidgets.dll Qt6Qml.dll \
+            Qt6QmlMeta.dll Qt6QmlModels.dll Qt6QmlWorkerScript.dll Qt6Positioning.dll; do
+            [ -f "${QT_BIN}/${qt_dll}" ] && [ ! -f "${BUILD_DIR}/${qt_dll}" ] && \
+              cp "${QT_BIN}/${qt_dll}" "${BUILD_DIR}/" || true
+          done
+
+          # OpenSSL ARM64 DLLs
+          for ssl_dll in \
+            libssl-3-arm64.dll libcrypto-3-arm64.dll \
+            libssl-3.dll       libcrypto-3.dll; do
+            [ -f "${QT_BIN}/${ssl_dll}" ] && [ ! -f "${BUILD_DIR}/${ssl_dll}" ] && \
+              cp "${QT_BIN}/${ssl_dll}" "${BUILD_DIR}/" || true
+            [ -f "${OPENSSL_ROOT_DIR}/bin/${ssl_dll}" ] && [ ! -f "${BUILD_DIR}/${ssl_dll}" ] && \
+              cp "${OPENSSL_ROOT_DIR}/bin/${ssl_dll}" "${BUILD_DIR}/" || true
+          done
+
+          # MSVC ARM64 runtime DLLs
+          for vcrt_dll in \
+            vcruntime140.dll vcruntime140_1.dll vcruntime140_2.dll \
+            msvcp140.dll msvcp140_1.dll msvcp140_2.dll \
+            msvcp170.dll concrt140.dll vccorlib140.dll; do
+            SYS32="/c/Windows/System32/${vcrt_dll}"
+            [ -f "$SYS32" ] && [ ! -f "${BUILD_DIR}/${vcrt_dll}" ] && \
+              cp "$SYS32" "${BUILD_DIR}/" || true
+          done
+
+          # Qt plugin directories
+          for plugin_dir in platforms sqldrivers imageformats iconengines styles tls \
+            multimedia texttospeech networkinformation platforminputcontexts printsupport generic; do
+            [ -d "${QT_PLUGINS}/${plugin_dir}" ] && \
+              { mkdir -p "${BUILD_DIR}/${plugin_dir}"; \
+                cp -n "${QT_PLUGINS}/${plugin_dir}/"*.dll "${BUILD_DIR}/${plugin_dir}/" 2>/dev/null || true; }
+          done
+
+          # Direct3D / OpenGL SW fallback + ICU
+          for d3d_dll in \
+            d3dcompiler_47.dll opengl32sw.dll libEGL.dll libGLESv2.dll \
+            dxcompiler.dll dxil.dll; do
+            [ -f "${QT_BIN}/${d3d_dll}" ] && [ ! -f "${BUILD_DIR}/${d3d_dll}" ] && \
+              cp "${QT_BIN}/${d3d_dll}" "${BUILD_DIR}/" || true
+          done
+          for icu_dll in "${QT_BIN}"/icu*.dll; do
+            base=$(basename "$icu_dll")
+            [ -f "$icu_dll" ] && [ ! -f "${BUILD_DIR}/${base}" ] && \
+              cp "$icu_dll" "${BUILD_DIR}/" || true
+          done
+
+          # Resources + Python analytics scripts + qt.conf
+          mkdir -p "${BUILD_DIR}/resources"
+          cp -r resources/. "${BUILD_DIR}/resources/"
+          bash "${GITHUB_WORKSPACE}/.github/scripts/sync_scripts.sh" scripts "${BUILD_DIR}/scripts"
+          printf '[Paths]\nPrefix = .\nPlugins = .\nLibraries = .\n' > "${BUILD_DIR}/qt.conf"
+
+          MISSING=0
+          for essential in \
+            "${{ env.APP_NAME }}.exe" \
+            Qt6Core.dll Qt6Gui.dll Qt6Widgets.dll Qt6Network.dll \
+            platforms/qwindows.dll sqldrivers/qsqlite.dll \
+            tls/qschannelbackend.dll; do
+            if [ ! -f "${BUILD_DIR}/${essential}" ]; then
+              echo "::error::Missing essential file: ${essential}"
+              MISSING=1
+            fi
+          done
+          [ "$MISSING" -eq 1 ] && exit 1
+          echo "=== $(find "${BUILD_DIR}" -type f | wc -l) files staged ==="
+
+      # ── Verify ARM64 PE header + dependency closure ───────────────────────
+      - name: Verify ARM64 binary and dependency closure
+        shell: pwsh
+        working-directory: fincept-qt
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildDir = Join-Path (Get-Location) 'build/Release'
+          $exe = Join-Path $buildDir 'FinceptTerminal.exe'
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsroot  = & $vswhere -latest -prerelease -property installationPath | Select-Object -First 1
+          $dumpbin = Get-ChildItem "$vsroot\VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dumpbin) { Write-Host "::error::dumpbin.exe not found under $vsroot"; exit 1 }
+
+          # Confirm native ARM64 machine type (AA64)
+          $headers = & $dumpbin.FullName /headers $exe | Select-String -Pattern "machine"
+          Write-Host "PE machine header: $headers"
+          if (-not ($headers -match "ARM64|AA64")) {
+            Write-Host "::error::Expected ARM64 binary, got: $headers"
+            exit 1
+          }
+
+          $system32 = Join-Path $env:WINDIR 'System32'
+          $staged   = @{}
+          Get-ChildItem -Path $buildDir -Recurse -Filter *.dll | ForEach-Object { $staged[$_.Name.ToLower()] = $true }
+
+          function Get-Deps($path) {
+            $out = & $dumpbin.FullName /dependents $path 2>$null
+            $deps = @()
+            foreach ($line in $out) {
+              $t = $line.Trim()
+              if ($t -match '(?i)^[A-Za-z0-9_\-\.]+\.dll$') { $deps += $t }
+            }
+            return $deps
+          }
+
+          $missing = New-Object System.Collections.Generic.List[string]
+          $visited = @{}
+          $queue   = New-Object System.Collections.Generic.Queue[string]
+          $queue.Enqueue($exe)
+          $visited[(Split-Path $exe -Leaf).ToLower()] = $true
+
+          while ($queue.Count -gt 0) {
+            $cur = $queue.Dequeue()
+            foreach ($dep in (Get-Deps $cur)) {
+              $low = $dep.ToLower()
+              if ($visited.ContainsKey($low)) { continue }
+              $visited[$low] = $true
+              if ($low -like 'api-ms-*' -or $low -like 'ext-ms-*') { continue }
+              if ($staged.ContainsKey($low)) {
+                $queue.Enqueue((Join-Path $buildDir $dep)); continue
+              }
+              if (Test-Path (Join-Path $system32 $dep)) { continue }
+              $missing.Add($dep)
+            }
+          }
+
+          if ($missing.Count -gt 0) {
+            Write-Host "::error::Unbundled runtime dependencies:"
+            $missing | Sort-Object -Unique | ForEach-Object { Write-Host "::error::  missing: $_" }
+            exit 1
+          }
+          Write-Host "ARM64 binary & dependency closure verified."
+
+      # ── Package into single .exe installer (CPack IFW) ────────────────────
+      - name: Generate single .exe installer (CPack IFW)
+        shell: bash
+        working-directory: fincept-qt/build
+        run: |
+          set -euo pipefail
+          export PATH="${QT_IFW_DIR}/bin:${PATH}"
+          command -v binarycreator || { echo "::error::binarycreator not found"; exit 1; }
+          cpack -G IFW -C ${{ env.BUILD_TYPE }} --verbose
+          ls -lh ${{ env.APP_NAME }}-*-windows-arm64-setup.exe
+
+      # ── Upload single .exe artifact ───────────────────────────────────────
+      - name: Upload Windows ARM64 Installer (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: FinceptTerminal-windows-arm64-setup
+          path: fincept-qt/build/FinceptTerminal-*-windows-arm64-setup.exe
+          if-no-files-found: error
+          retention-days: 30

@@ -40,6 +40,18 @@
     },
 
     {
+      "name": "win-arm64-release",
+      "displayName": "Windows ARM64 Release",
+      "description": "Release build for Windows on ARM (ARM64). Run from a Visual Studio ARM64 Developer Command Prompt (or vcvarsarm64.bat) so MSVC, SDK headers, and Ninja are on PATH. Set QT_DIR env var or CMAKE_PREFIX_PATH to your Qt ARM64 installation.",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "architecture": { "value": "arm64", "strategy": "external" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+
+    {
       "name": "linux-release",
       "displayName": "Linux Release",
       "description": "Release build for Linux x86_64. Set QT_DIR env var or CMAKE_PREFIX_PATH to your Qt installation if not using system packages.",
@@ -64,9 +76,10 @@
   ],
 
   "buildPresets": [
-    { "name": "win-dev",       "configurePreset": "win-dev"       },
-    { "name": "win-release",   "configurePreset": "win-release"   },
-    { "name": "linux-release", "configurePreset": "linux-release" },
-    { "name": "macos-release", "configurePreset": "macos-release" }
+    { "name": "win-dev",           "configurePreset": "win-dev"           },
+    { "name": "win-release",       "configurePreset": "win-release"       },
+    { "name": "win-arm64-release", "configurePreset": "win-arm64-release" },
+    { "name": "linux-release",     "configurePreset": "linux-release"     },
+    { "name": "macos-release",     "configurePreset": "macos-release"     }
   ]
 }
